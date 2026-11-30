@@ -1,6 +1,6 @@
 // Gmail API client
 import type { DraftReplyResult, GmailMessageMetadata, GmailReplyMetadata, GmailMimePart } from '../../types';
-import { z } from 'zod';
+import * as z from 'zod/v4';
 import { assertEmailRequestAllowed } from './safety';
 import { providerRequest } from '../provider-request';
 
