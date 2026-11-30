@@ -57,10 +57,10 @@ it('newsletters gain only a label; calendar and incomplete bodies are untouched'
     }
 });
 
-it.each([undefined, {}, { filter: [] }])('handles missing and empty rule results', async (result) => {
+it.each([{}, { filter: [] }])('handles valid empty rule results (%j)', async (result) => {
     vi.stubGlobal(
         'fetch',
-        vi.fn().mockResolvedValue(result === undefined ? new Response(null, { status: 204 }) : Response.json(result))
+        vi.fn(async () => Response.json(result))
     );
     await expect(listGmailFilters('token')).resolves.toEqual([]);
 });
@@ -80,14 +80,15 @@ it('reconciles uncertain label creation and reuses the stable ID on retry', asyn
     expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'POST')).toHaveLength(1);
 });
 
-it('reconciles uncertain filter creation without repeating POST', async () => {
+it.each(['lost response', 'malformed success'])('reconciles uncertain filter creation (%s)', async (scenario) => {
     const criteria = { from: jira };
     const action = { addLabelIds: ['Label_1'] };
     let created = false;
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
         if (init?.method === 'POST') {
             created = true;
-            throw new Error('connection lost');
+            if (scenario === 'lost response') throw new Error('connection lost');
+            return Response.json({ id: 'unconfirmed-id' });
         }
         return Response.json({ filter: created ? [{ id: 'filter-1', criteria, action }] : [] });
     });
@@ -221,8 +222,13 @@ function intentDatabase(): D1Database {
                         if (row) row.provider_id = String(args[0]);
                     }
                     if (sql.startsWith('DELETE')) {
-                        for (const [key, row] of rows) {
-                            if (key.startsWith(`${args[0]}:`) && row.provider_id === args[1]) rows.delete(key);
+                        if (sql.includes('AND owner = ?')) {
+                            const key = `${args[0]}:${args[1]}`;
+                            if (rows.get(key)?.owner === args[2]) rows.delete(key);
+                        } else {
+                            for (const [key, row] of rows) {
+                                if (key.startsWith(`${args[0]}:`) && row.provider_id === args[1]) rows.delete(key);
+                            }
                         }
                     }
                     return {};
@@ -251,7 +257,7 @@ it('records a reconciled filter ID so confirmed deletion permits recreation', as
         })
     );
     const args = [db, 1, 'token', { from: jira }, { addLabelIds: ['Label_1'] }] as const;
-    await expect(createGmailFilterSafely(...args)).rejects.toThrow('lost response');
+    await expect(createGmailFilterSafely(...args)).rejects.toThrow('creation outcome is uncertain');
     filter = { id: 'reconciled', criteria: { from: jira }, action: { addLabelIds: ['Label_1'] } };
     expect((await createGmailFilterSafely(...args)).id).toBe('reconciled');
     await db
@@ -385,39 +391,110 @@ it('newsletter previews change only the exact sender/subject and never security 
     expect(writes).toEqual(['newsletter']);
 });
 
-it('does not assume an unavailable inventory proves a filter absent when reconciling writes', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+it.each([
+    ['bodyless success', () => new Response(null, { status: 204 }), 'unexpected response'],
+    ['blank HTTP 200', () => new Response(''), 'unexpected response'],
+    [
+        'interrupted body',
+        () =>
+            new Response(
+                new ReadableStream({
+                    start(controller) {
+                        controller.error(new Error('provider diagnostic'));
+                    },
+                })
+            ),
+        'inventory read was interrupted',
+    ],
+    ['non-JSON', () => new Response('provider diagnostic'), 'unexpected response'],
+    ['Gmail error envelope', () => Response.json({ error: { message: 'provider diagnostic' } }), 'unexpected response'],
+    ['array envelope', () => Response.json([]), 'unexpected response'],
+    ['null filter list', () => Response.json({ filter: null }), 'unexpected response'],
+    [
+        'filter missing criteria',
+        () => Response.json({ filter: [{ id: 'filter-1', action: { addLabelIds: ['Label_1'] } }] }),
+        'unexpected response',
+    ],
+    [
+        'invalid filter',
+        () => Response.json({ filter: [{ id: 'filter-1', criteria: [], action: {} }] }),
+        'unexpected response',
+    ],
+    ['transient failure', () => new Response('provider diagnostic', { status: 503 }), 'retry'],
+    ['forbidden', () => new Response('provider diagnostic', { status: 403 }), 'policy'],
+    [
+        'daily project quota',
+        () => Response.json({ error: { errors: [{ reason: 'dailyLimitExceeded' }] } }, { status: 403 }),
+        "check the project's Gmail API quota settings",
+    ],
+    [
+        'missing scope',
+        () => Response.json({ error: { details: [{ reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' }] } }, { status: 403 }),
+        'Add Gmail',
+    ],
+])('list and create reject an unavailable inventory (%s)', async (_scenario, respond, message) => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => respond());
     vi.stubGlobal('fetch', fetchMock);
-    await expect(createGmailFilter('token', { from: jira }, { addLabelIds: ['Label_1'] })).rejects.toThrow(
-        'inventory unavailable'
-    );
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await expect(listGmailFilters('token')).rejects.toThrow(message);
+    await expect(createGmailFilter('token', { from: jira }, { addLabelIds: ['Label_1'] })).rejects.toThrow(message);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.every(([, init]) => !init?.method || init.method === 'GET')).toBe(true);
 });
 
-it('preserves the original uncertain POST failure when a reconciliation GET is rate limited', async () => {
+it.each(['lost response', 'server error'])(
+    'preserves an uncertain POST outcome when reconciliation is rate limited (%s)',
+    async (scenario) => {
+        const db = intentDatabase();
+        const prepare = vi.spyOn(db, 'prepare');
+        let posts = 0;
+        let getFailure = false;
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                if (init?.method === 'POST') {
+                    posts++;
+                    getFailure = true;
+                    if (scenario === 'server error') return new Response('provider diagnostic', { status: 503 });
+                    throw new Error('POST outcome unknown');
+                }
+                if (getFailure) {
+                    getFailure = false;
+                    return new Response('quota', { status: 429 });
+                }
+                return Response.json({ filter: [] });
+            })
+        );
+        const args = [db, 1, 'token', { from: jira }, { addLabelIds: ['Label_1'] }] as const;
+        await expect(createGmailFilterSafely(...args)).rejects.toThrow('creation outcome is uncertain');
+        expect(prepare.mock.calls.some(([sql]) => sql.startsWith('DELETE'))).toBe(false);
+        await expect(createGmailFilterSafely(...args)).rejects.toThrow('pending or uncertain');
+        expect(posts).toBe(1);
+    }
+);
+
+it('can retry after inventory fails before POST and reuses the created filter', async () => {
+    const criteria = { from: jira };
+    const action = { addLabelIds: ['Label_1'] };
+    const filter = { id: 'filter-1', criteria, action };
     const db = intentDatabase();
-    const prepare = vi.spyOn(db, 'prepare');
+    let reads = 0;
     let posts = 0;
-    let getFailure = false;
     vi.stubGlobal(
         'fetch',
         vi.fn(async (_url: string, init?: RequestInit) => {
             if (init?.method === 'POST') {
                 posts++;
-                getFailure = true;
-                throw new Error('POST outcome unknown');
+                return Response.json(filter);
             }
-            if (getFailure) {
-                getFailure = false;
-                return new Response('quota', { status: 429 });
-            }
-            return Response.json({ filter: [] });
+            if (++reads === 2) return new Response(null, { status: 503 });
+            return Response.json(posts ? { filter: [filter] } : {});
         })
     );
-    const args = [db, 1, 'token', { from: jira }, { addLabelIds: ['Label_1'] }] as const;
-    await expect(createGmailFilterSafely(...args)).rejects.toThrow('POST outcome unknown');
-    expect(prepare.mock.calls.some(([sql]) => sql.startsWith('DELETE'))).toBe(false);
-    await expect(createGmailFilterSafely(...args)).rejects.toThrow('pending or uncertain');
+
+    await expect(createGmailFilterSafely(db, 1, 'token', criteria, action)).rejects.toThrow('temporarily unavailable');
+    expect(posts).toBe(0);
+    await expect(createGmailFilterSafely(db, 1, 'token', criteria, action)).resolves.toEqual(filter);
+    await expect(createGmailFilterSafely(db, 1, 'token', criteria, action)).resolves.toEqual(filter);
     expect(posts).toBe(1);
 });
 

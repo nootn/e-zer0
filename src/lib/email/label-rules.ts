@@ -9,6 +9,8 @@ import {
     getGmailMessageLabels,
     createGmailFilter,
     findGmailFilter,
+    GmailFilterHttpError,
+    GmailFilterInventoryError,
 } from './gmail';
 import type { GmailFilterCriteria, GmailFilterAction, GmailFilter } from './gmail';
 import type { EmailMessage } from './gmail';
@@ -187,8 +189,11 @@ export async function createGmailFilterSafely(
             .run();
         return filter;
     } catch (error) {
-        // Only definite provider rejection releases the claim. Lost responses never trigger a second POST.
-        if (error instanceof Error && /Gmail API error \((400|401|403|404|429)\)/.test(error.message)) {
+        // Release only when the POST never ran or Gmail definitely rejected it.
+        if (
+            error instanceof GmailFilterInventoryError ||
+            (error instanceof GmailFilterHttpError && error.definitelyRejected)
+        ) {
             await db
                 .prepare('DELETE FROM filter_write_intents WHERE account_id = ? AND definition = ? AND owner = ?')
                 .bind(account, definition, owner)

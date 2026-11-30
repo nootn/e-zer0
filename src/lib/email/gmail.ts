@@ -1,9 +1,75 @@
 // Gmail API client
 import type { DraftReplyResult, GmailMessageMetadata, GmailReplyMetadata, GmailMimePart } from '../../types';
+import { z } from 'zod';
 import { assertEmailRequestAllowed } from './safety';
 import { providerRequest } from '../provider-request';
 
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
+const GMAIL_FILTER_PATH = '/settings/filters';
+export const GMAIL_FILTER_SCOPE_HELP =
+    'Gmail filter OAuth permission is missing. Open e-zer0 → Email Accounts → Add Gmail, select the same account, and approve Gmail settings access (gmail.settings.basic). Reconnect without disconnecting first.';
+
+export class GmailFilterInventoryError extends Error {}
+
+export class GmailFilterHttpError extends Error {
+    constructor(
+        readonly status: number,
+        message: string
+    ) {
+        super(message);
+    }
+
+    get definitelyRejected(): boolean {
+        return [400, 401, 403, 404, 429].includes(this.status);
+    }
+}
+
+async function gmailFilterHttpError(response: Response): Promise<GmailFilterHttpError> {
+    const status = response.status;
+    const prefix = `Gmail filter request failed (${status}).`;
+    if (status !== 403) await response.body?.cancel().catch(() => {});
+    if (status === 401)
+        return new GmailFilterHttpError(
+            status,
+            `${prefix} Google rejected the access token. Reconnect the same account via Email Accounts → Add Gmail.`
+        );
+    if (status === 403) {
+        const body = (await response.json().catch(() => null)) as {
+            error?: { details?: unknown; errors?: unknown };
+        } | null;
+        const reasons = [body?.error?.details, body?.error?.errors]
+            .flatMap((items) => (Array.isArray(items) ? (items as unknown[]) : []))
+            .map((item) => (item && typeof item === 'object' && 'reason' in item ? item.reason : undefined));
+        if (
+            /\berror="?insufficient_scope\b/.test(response.headers.get('WWW-Authenticate') || '') ||
+            reasons.some((reason) => reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' || reason === 'insufficient_scope')
+        )
+            return new GmailFilterHttpError(status, GMAIL_FILTER_SCOPE_HELP);
+        if (reasons.includes('dailyLimitExceeded'))
+            return new GmailFilterHttpError(
+                status,
+                `${prefix} The Google Cloud project reached its daily Gmail API quota. Ask the administrator to check the project's Gmail API quota settings.`
+            );
+        if (
+            reasons.some(
+                (reason) =>
+                    typeof reason === 'string' &&
+                    ['rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded'].includes(reason)
+            )
+        )
+            return new GmailFilterHttpError(
+                status,
+                `${prefix} Gmail quota or rate limit reached. Wait before you retry.`
+            );
+        return new GmailFilterHttpError(status, `${prefix} Gmail denied access. Check Google account and API policy.`);
+    }
+    if (status === 429 || status >= 500)
+        return new GmailFilterHttpError(
+            status,
+            `${prefix} Gmail is temporarily unavailable or rate limited. Wait before you retry.`
+        );
+    return new GmailFilterHttpError(status, `${prefix} Check Gmail API configuration and filter parameters.`);
+}
 
 export interface EmailMessage {
     id: string;
@@ -19,9 +85,9 @@ export interface EmailMessage {
     labels: string[];
 }
 
-async function gmailFetch(accessToken: string, path: string, options?: RequestInit): Promise<any> {
+function gmailRequest(accessToken: string, path: string, options?: RequestInit): Promise<Response> {
     assertEmailRequestAllowed(`${GMAIL_API_BASE}${path}`);
-    const res = await providerRequest('gmail', `${GMAIL_API_BASE}${path}`, {
+    return providerRequest('gmail', `${GMAIL_API_BASE}${path}`, {
         ...options,
         headers: {
             Authorization: `Bearer ${accessToken}`,
@@ -29,8 +95,13 @@ async function gmailFetch(accessToken: string, path: string, options?: RequestIn
             ...options?.headers,
         },
     });
+}
 
+async function gmailFetch(accessToken: string, path: string, options?: RequestInit): Promise<any> {
+    const res = await gmailRequest(accessToken, path, options);
     if (!res.ok) {
+        if (path === GMAIL_FILTER_PATH || path.startsWith(`${GMAIL_FILTER_PATH}/`))
+            throw await gmailFilterHttpError(res);
         if (path === '/drafts') throw new Error(`Gmail API error (${res.status}): draft creation failed`);
         const err = await res.text();
         throw new Error(`Gmail API error (${res.status}): ${err}`);
@@ -454,38 +525,73 @@ export async function moveGmailToFolder(
 
 // ── Filter (Rule) Management ────────────────────────────
 
-export interface GmailFilterCriteria {
-    from?: string;
-    to?: string;
-    subject?: string;
-    query?: string;
-    negatedQuery?: string;
-    hasAttachment?: boolean;
-    excludeChats?: boolean;
-    size?: number;
-    sizeComparison?: 'unspecified' | 'larger' | 'smaller';
-}
+const gmailFilterCriteria = z.object({
+    from: z.string().optional(),
+    to: z.string().optional(),
+    subject: z.string().optional(),
+    query: z.string().optional(),
+    negatedQuery: z.string().optional(),
+    hasAttachment: z.boolean().optional(),
+    excludeChats: z.boolean().optional(),
+    size: z.number().int().optional(),
+    sizeComparison: z.enum(['unspecified', 'larger', 'smaller']).optional(),
+});
 
-export interface GmailFilterAction {
-    addLabelIds?: string[];
-    removeLabelIds?: string[];
-    forward?: string;
-}
+const gmailFilterAction = z.object({
+    addLabelIds: z.array(z.string()).optional(),
+    removeLabelIds: z.array(z.string()).optional(),
+    forward: z.string().optional(),
+});
 
-export interface GmailFilter {
-    id: string;
-    criteria: GmailFilterCriteria;
-    action: GmailFilterAction;
-}
+const gmailFilterSchema = z
+    .object({
+        id: z.string().refine((id) => id.trim().length > 0),
+        criteria: gmailFilterCriteria.passthrough(),
+        action: gmailFilterAction.passthrough(),
+    })
+    .passthrough();
 
-export async function listGmailFilters(accessToken: string, requireInventory = false): Promise<GmailFilter[]> {
-    const data = await gmailFetch(accessToken, '/settings/filters');
-    if (
-        requireInventory &&
-        (!data || typeof data !== 'object' || (data.filter !== undefined && !Array.isArray(data.filter)))
-    )
-        throw new Error('Gmail filter inventory unavailable; cannot safely reconcile writes');
-    return Array.isArray(data?.filter) ? data.filter : [];
+const gmailListedFilter = gmailFilterSchema
+    .partial({ action: true })
+    .transform((filter) => ({ ...filter, action: filter.action ?? {} }));
+const gmailFilterInventory = z.object({ filter: z.array(gmailListedFilter).optional() }).strict();
+
+export type GmailFilterCriteria = z.infer<typeof gmailFilterCriteria>;
+export type GmailFilterAction = z.infer<typeof gmailFilterAction>;
+export type GmailFilter = z.infer<typeof gmailFilterSchema>;
+
+export async function listGmailFilters(accessToken: string): Promise<GmailFilter[]> {
+    let response: Response;
+    try {
+        response = await gmailRequest(accessToken, GMAIL_FILTER_PATH);
+    } catch {
+        throw new GmailFilterInventoryError(
+            'Could not reach Gmail for filter inventory. Check connectivity and retry list_email_rules.'
+        );
+    }
+    if (!response.ok) throw new GmailFilterInventoryError((await gmailFilterHttpError(response)).message);
+    let problem = 'unexpected HTTP status';
+    if (response.status === 200) {
+        const body = await response.text().catch(() => {
+            throw new GmailFilterInventoryError(
+                'Gmail filter inventory read was interrupted. Check connectivity and retry list_email_rules.'
+            );
+        });
+        let data: unknown;
+        try {
+            data = JSON.parse(body);
+            problem = 'unrecognized JSON shape';
+        } catch {
+            problem = body.trim() ? 'invalid JSON' : 'empty body';
+        }
+        const inventory = gmailFilterInventory.safeParse(data);
+        if (inventory.success) return inventory.data.filter ?? [];
+    } else {
+        await response.body?.cancel().catch(() => {});
+    }
+    throw new GmailFilterInventoryError(
+        `Gmail returned an unexpected response for filter inventory (HTTP ${response.status}, ${problem}). Retry list_email_rules and contact the e-zer0 administrator if it persists.`
+    );
 }
 
 export async function createGmailFilter(
@@ -496,20 +602,22 @@ export async function createGmailFilter(
     const existing = await findGmailFilter(accessToken, criteria, action);
     if (existing) return existing;
     try {
-        const created = await gmailFetch(accessToken, '/settings/filters', {
+        const data: unknown = await gmailFetch(accessToken, GMAIL_FILTER_PATH, {
             method: 'POST',
             body: JSON.stringify({ criteria, action }),
         });
-        if (!created?.id) throw new Error('Uncertain Gmail filter creation');
-        return created;
+        return gmailFilterSchema.parse(data);
     } catch (error) {
+        if (error instanceof GmailFilterHttpError && error.definitelyRejected) throw error;
         try {
             const reconciled = await findGmailFilter(accessToken, criteria, action);
             if (reconciled) return reconciled;
         } catch {
             /* Preserve the POST outcome, not a later reconciliation GET failure. */
         }
-        throw error;
+        throw new Error(
+            'Gmail filter creation outcome is uncertain. Check list_email_rules before taking further action.'
+        );
     }
 }
 
@@ -529,24 +637,27 @@ export async function findGmailFilter(
                 );
             return item;
         });
-    return (await listGmailFilters(accessToken, true)).find(
+    return (await listGmailFilters(accessToken)).find(
         (filter) => canonical(filter.criteria) === canonical(criteria) && canonical(filter.action) === canonical(action)
     );
 }
 
 export async function deleteGmailFilter(accessToken: string, filterId: string): Promise<void> {
     try {
-        await gmailFetch(accessToken, `/settings/filters/${encodeGmailPathSegment(filterId)}`, {
+        await gmailFetch(accessToken, `${GMAIL_FILTER_PATH}/${encodeGmailPathSegment(filterId)}`, {
             method: 'DELETE',
         });
     } catch (error) {
-        if (error instanceof Error && /Gmail API error \((400|401|403|429)\)/.test(error.message)) throw error;
+        if (error instanceof GmailFilterHttpError && error.definitelyRejected && error.status !== 404) throw error;
         try {
-            if (!(await listGmailFilters(accessToken, true)).some((filter) => filter.id === filterId)) return;
+            if (!(await listGmailFilters(accessToken)).some((filter) => filter.id === filterId)) return;
         } catch {
             /* Preserve the original uncertain failure. */
         }
-        throw error;
+        if (error instanceof GmailFilterHttpError && error.status === 404) throw error;
+        throw new Error(
+            'Gmail filter deletion outcome is uncertain. Check list_email_rules before taking further action.'
+        );
     }
 }
 

@@ -45,8 +45,22 @@ describe('Gmail API path handling', () => {
     });
 
     it('still parses non-empty successful JSON responses', async () => {
-        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ filter: [{ id: 'filter-id' }] })));
-        await expect(listGmailFilters('token')).resolves.toEqual([{ id: 'filter-id' }]);
+        const filter = {
+            id: 'filter-id',
+            criteria: { from: 'sender@example.com' },
+            action: { removeLabelIds: ['INBOX'] },
+        };
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ filter: [filter] })));
+        await expect(listGmailFilters('token')).resolves.toEqual([filter]);
+    });
+
+    it('reads a filter whose omitted action has no fields without treating inventory as empty', async () => {
+        const filter = { id: 'filter-id', criteria: { from: 'sender@example.com' } };
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => Response.json({ filter: [filter] }))
+        );
+        await expect(listGmailFilters('token')).resolves.toEqual([{ ...filter, action: {} }]);
     });
 
     it('does not hide malformed JSON or unsuccessful deletes', async () => {
@@ -55,8 +69,8 @@ describe('Gmail API path handling', () => {
             .mockResolvedValueOnce(new Response('{', { status: 200 }))
             .mockResolvedValueOnce(new Response('permission denied', { status: 403 }));
         vi.stubGlobal('fetch', fetchMock);
-        await expect(listGmailFilters('token')).rejects.toBeInstanceOf(SyntaxError);
-        await expect(deleteGmailFilter('token', 'filter-id')).rejects.toThrow('Gmail API error (403)');
+        await expect(listGmailFilters('token')).rejects.toThrow('unexpected response');
+        await expect(deleteGmailFilter('token', 'filter-id')).rejects.toThrow('Gmail filter request failed (403)');
         expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 

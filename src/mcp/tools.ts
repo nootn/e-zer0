@@ -740,7 +740,11 @@ export async function createEmailRule(
     validateRuleCapabilities(account.provider, conditions, actions, applyToExisting);
 
     if (account.provider === 'google') {
-        const { resolveGmailLabelId, buildGmailSearchClause } = await import('../lib/email/gmail');
+        const { resolveGmailLabelId, buildGmailSearchClause, GMAIL_FILTER_SCOPE_HELP } =
+            await import('../lib/email/gmail');
+        const { GMAIL_SETTINGS_SCOPE } = await import('../lib/oauth/google');
+        if (account.granted_scopes?.trim() && !account.granted_scopes.split(/\s+/).includes(GMAIL_SETTINGS_SCOPE))
+            throw new Error(GMAIL_FILTER_SCOPE_HELP);
         // Map unified conditions/actions to Gmail format
         const criteria: any = {};
         if (conditions.from) criteria.from = conditions.from.join(' OR ');
