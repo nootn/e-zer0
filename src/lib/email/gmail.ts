@@ -552,9 +552,8 @@ const gmailFilterSchema = z
     .passthrough();
 
 const gmailListedFilter = gmailFilterSchema
-    .partial({ criteria: true, action: true })
-    .refine((filter) => filter.criteria !== undefined || filter.action !== undefined)
-    .transform((filter) => ({ ...filter, criteria: filter.criteria ?? {}, action: filter.action ?? {} }));
+    .partial({ action: true })
+    .transform((filter) => ({ ...filter, action: filter.action ?? {} }));
 const gmailFilterInventory = z.object({ filter: z.array(gmailListedFilter).optional() }).strict();
 
 export type GmailFilterCriteria = z.infer<typeof gmailFilterCriteria>;

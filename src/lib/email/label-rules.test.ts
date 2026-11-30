@@ -411,6 +411,11 @@ it.each([
     ['array envelope', () => Response.json([]), 'unexpected response'],
     ['null filter list', () => Response.json({ filter: null }), 'unexpected response'],
     [
+        'filter missing criteria',
+        () => Response.json({ filter: [{ id: 'filter-1', action: { addLabelIds: ['Label_1'] } }] }),
+        'unexpected response',
+    ],
+    [
         'invalid filter',
         () => Response.json({ filter: [{ id: 'filter-1', criteria: [], action: {} }] }),
         'unexpected response',
