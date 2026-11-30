@@ -54,6 +54,15 @@ describe('Gmail API path handling', () => {
         await expect(listGmailFilters('token')).resolves.toEqual([filter]);
     });
 
+    it('reads a filter whose omitted action has no fields without treating inventory as empty', async () => {
+        const filter = { id: 'filter-id', criteria: { from: 'sender@example.com' } };
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => Response.json({ filter: [filter] }))
+        );
+        await expect(listGmailFilters('token')).resolves.toEqual([{ ...filter, action: {} }]);
+    });
+
     it('does not hide malformed JSON or unsuccessful deletes', async () => {
         const fetchMock = vi
             .fn()

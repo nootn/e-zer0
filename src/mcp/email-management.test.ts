@@ -139,15 +139,20 @@ it.each([
         { from: ['newsletter@example.com'], subject: ['The Example Newsletter'] },
         { from: 'newsletter@example.com', subject: 'The Example Newsletter' },
         {},
+        { addLabels: ['Label_News'], archive: true },
+        ['INBOX'],
     ],
     [
         { query: 'from:newsletter@example.com subject:"The Example Newsletter"' },
         { query: '(from:newsletter@example.com subject:"The Example Newsletter")' },
         { filter: [] },
+        { addLabels: ['Label_News'], archive: true },
+        ['INBOX'],
     ],
+    [{ from: ['newsletter@example.com'] }, { from: 'newsletter@example.com' }, {}, { addLabels: ['newsletters'] }, []],
 ])(
-    'creates a first future Gmail rule, labels it and removes only INBOX (%j)',
-    async (conditions, criteria, inventory) => {
+    'creates a first future Gmail rule with the requested label and archive actions (%j)',
+    async (conditions, criteria, inventory, actions, removedLabels) => {
         const { env } = await environment('google', true, 'https://www.googleapis.com/auth/gmail.settings.basic');
         let created: unknown;
         const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
@@ -167,13 +172,13 @@ it.each([
             1,
             'Example Newsletter',
             { ...conditions, negatedQuery: 'filename:ics' },
-            { addLabels: ['Label_News'], archive: true },
+            actions,
             false
         );
         expect(result).toMatchObject({ success: true, rule: { id: 'rule-1' } });
         expect(created).toEqual({
             criteria: { ...criteria, negatedQuery: 'filename:ics' },
-            action: { addLabelIds: ['Label_News'], removeLabelIds: ['INBOX'] },
+            action: { addLabelIds: ['Label_News'], removeLabelIds: removedLabels },
         });
         expect(fetchMock.mock.calls.some(([url]) => url.includes('/messages'))).toBe(false);
         await expect(
@@ -209,6 +214,7 @@ it('uses Gmail’s permission error when no granted scopes were recorded', async
         createEmailRule(env, 'client', 1, 'test', { from: ['sender@example.com'] }, { markAsRead: true })
     ).rejects.toThrow(/^Gmail filter OAuth permission is missing.*Add Gmail.*gmail.settings.basic/);
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
 });
 
 it('permits a synthetic 68-second read without imposing a server-side timeout or marking read', async () => {

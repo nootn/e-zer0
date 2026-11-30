@@ -192,7 +192,7 @@ export async function createGmailFilterSafely(
         // Release only when the POST never ran or Gmail definitely rejected it.
         if (
             error instanceof GmailFilterInventoryError ||
-            (error instanceof GmailFilterHttpError && [400, 401, 403, 404, 429].includes(error.status))
+            (error instanceof GmailFilterHttpError && error.definitelyRejected)
         ) {
             await db
                 .prepare('DELETE FROM filter_write_intents WHERE account_id = ? AND definition = ? AND owner = ?')
