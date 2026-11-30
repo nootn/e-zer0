@@ -418,6 +418,11 @@ it.each([
     ['transient failure', () => new Response('provider diagnostic', { status: 503 }), 'retry'],
     ['forbidden', () => new Response('provider diagnostic', { status: 403 }), 'policy'],
     [
+        'daily project quota',
+        () => Response.json({ error: { errors: [{ reason: 'dailyLimitExceeded' }] } }, { status: 403 }),
+        "check the project's Gmail API quota settings",
+    ],
+    [
         'missing scope',
         () => Response.json({ error: { details: [{ reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' }] } }, { status: 403 }),
         'Add Gmail',

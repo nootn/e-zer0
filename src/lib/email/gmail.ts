@@ -45,13 +45,16 @@ async function gmailFilterHttpError(response: Response): Promise<GmailFilterHttp
             reasons.some((reason) => reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' || reason === 'insufficient_scope')
         )
             return new GmailFilterHttpError(status, GMAIL_FILTER_SCOPE_HELP);
+        if (reasons.includes('dailyLimitExceeded'))
+            return new GmailFilterHttpError(
+                status,
+                `${prefix} The Google Cloud project reached its daily Gmail API quota. Ask the administrator to check the project's Gmail API quota settings.`
+            );
         if (
             reasons.some(
                 (reason) =>
                     typeof reason === 'string' &&
-                    ['rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded', 'dailyLimitExceeded'].includes(
-                        reason
-                    )
+                    ['rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded'].includes(reason)
             )
         )
             return new GmailFilterHttpError(
