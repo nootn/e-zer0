@@ -1,5 +1,6 @@
 // Gmail API client
 import type { DraftReplyResult, GmailMessageMetadata, GmailReplyMetadata, GmailMimePart } from '../../types';
+// Match the MCP SDK entry point to avoid a Wrangler initialization error in the Gmail bundle.
 import * as z from 'zod/v4';
 import { assertEmailRequestAllowed } from './safety';
 import { providerRequest } from '../provider-request';
