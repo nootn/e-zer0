@@ -80,14 +80,15 @@ it('reconciles uncertain label creation and reuses the stable ID on retry', asyn
     expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'POST')).toHaveLength(1);
 });
 
-it('reconciles uncertain filter creation without repeating POST', async () => {
+it.each(['lost response', 'malformed success'])('reconciles uncertain filter creation (%s)', async (scenario) => {
     const criteria = { from: jira };
     const action = { addLabelIds: ['Label_1'] };
     let created = false;
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
         if (init?.method === 'POST') {
             created = true;
-            throw new Error('connection lost');
+            if (scenario === 'lost response') throw new Error('connection lost');
+            return Response.json({ id: 'unconfirmed-id' });
         }
         return Response.json({ filter: created ? [{ id: 'filter-1', criteria, action }] : [] });
     });
