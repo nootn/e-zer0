@@ -564,13 +564,15 @@ export type GmailFilter = z.infer<typeof gmailFilterSchema>;
 export async function listGmailFilters(accessToken: string): Promise<GmailFilter[]> {
     let response: Response;
     try {
-        response = await gmailRequest(accessToken, GMAIL_FILTER_PATH);
+        response = await gmailRequest(accessToken, GMAIL_FILTER_PATH, { redirect: 'error' });
     } catch {
         throw new GmailFilterInventoryError(
             'Could not reach Gmail for filter inventory. Check connectivity and retry list_email_rules.'
         );
     }
     if (!response.ok) throw new GmailFilterInventoryError((await gmailFilterHttpError(response)).message);
+    // Gmail can return No Content for the empty filter collection.
+    if (response.status === 204 && [null, '0'].includes(response.headers.get('Content-Length'))) return [];
     let problem = 'unexpected HTTP status';
     if (response.status === 200) {
         const body = await response.text().catch(() => {

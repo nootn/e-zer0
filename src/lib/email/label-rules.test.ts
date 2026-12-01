@@ -392,7 +392,25 @@ it('newsletter previews change only the exact sender/subject and never security 
 });
 
 it.each([
-    ['bodyless success', () => new Response(null, { status: 204 }), 'unexpected response'],
+    [
+        'no-content status with nonzero content length',
+        () => new Response(null, { status: 204, headers: { 'Content-Length': '4' } }),
+        'unexpected response',
+    ],
+    [
+        'redirect response',
+        () => Response.redirect('https://gmail.googleapis.com/'),
+        'Gmail filter request failed (302)',
+    ],
+    [
+        'rejected redirect',
+        () => {
+            throw new TypeError('redirect received');
+        },
+        'Could not reach Gmail',
+    ],
+    ['unexpected bodyless status', () => new Response(null, { status: 205 }), 'unexpected response'],
+    ['partial inventory', () => Response.json({ filter: [] }, { status: 206 }), 'unexpected response'],
     ['blank HTTP 200', () => new Response(''), 'unexpected response'],
     [
         'interrupted body',
