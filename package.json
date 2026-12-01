@@ -14,7 +14,7 @@
         "setup-cf": "node scripts/setup-cf.js",
         "typecheck": "tsc --noEmit",
         "lint": "tsc --noEmit",
-        "test": "vitest run",
+        "test": "vitest run && node --test scripts/gmail-filter-worker.test.js",
         "test:watch": "vitest",
         "format": "prettier --write \"src/**/*.{ts,tsx}\" \"*.{json,md}\"",
         "format:check": "prettier --check \"src/**/*.{ts,tsx}\" \"*.{json,md}\"",

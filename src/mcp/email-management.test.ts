@@ -171,7 +171,7 @@ it.each([
                 created = definition;
                 return Response.json({ id: 'rule-1', ...definition });
             }
-            expect(init?.redirect).toBe('error');
+            expect(init?.redirect).toBe('manual');
             if (created) return Response.json({ filter: [{ id: 'rule-1', ...created }] });
             return inventory === null ? new Response(null, { status: 204 }) : Response.json(inventory);
         });

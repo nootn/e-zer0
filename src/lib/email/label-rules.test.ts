@@ -403,9 +403,9 @@ it.each([
         'Gmail filter request failed (302)',
     ],
     [
-        'rejected redirect',
+        'network failure',
         () => {
-            throw new TypeError('redirect received');
+            throw new TypeError('outbound network unavailable');
         },
         'Could not reach Gmail',
     ],
@@ -456,6 +456,7 @@ it.each([
     await expect(listGmailFilters('token')).rejects.toThrow(message);
     await expect(createGmailFilter('token', { from: jira }, { addLabelIds: ['Label_1'] })).rejects.toThrow(message);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map(([, init]) => init?.redirect)).toEqual(['manual', 'manual']);
     expect(fetchMock.mock.calls.every(([, init]) => !init?.method || init.method === 'GET')).toBe(true);
 });
 
