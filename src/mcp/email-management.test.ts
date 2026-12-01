@@ -150,11 +150,18 @@ it.each([
         ['INBOX'],
     ],
     [{ from: ['newsletter@example.com'] }, { from: 'newsletter@example.com' }, {}, { addLabels: ['newsletters'] }, []],
+    [
+        { from: ['newsletter@example.com'], subject: ['The Example Newsletter'] },
+        { from: 'newsletter@example.com', subject: 'The Example Newsletter' },
+        null,
+        { addLabels: ['Label_News'], archive: true },
+        ['INBOX'],
+    ],
 ])(
     'creates a first future Gmail rule with the requested label and archive actions (%j)',
     async (conditions, criteria, inventory, actions, removedLabels) => {
         const { env } = await environment('google', true, 'https://www.googleapis.com/auth/gmail.settings.basic');
-        let created: unknown;
+        let created: object | undefined;
         const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
             if (url.endsWith('/labels'))
                 return Response.json({ labels: [{ id: 'Label_News', name: 'newsletters', type: 'user' }] });
@@ -163,9 +170,12 @@ it.each([
                 created = definition;
                 return Response.json({ id: 'rule-1', ...definition });
             }
-            return Response.json(inventory);
+            expect(init?.redirect).toBe('error');
+            if (created) return Response.json({ filter: [{ id: 'rule-1', ...created }] });
+            return inventory === null ? new Response(null, { status: 204 }) : Response.json(inventory);
         });
         vi.stubGlobal('fetch', fetchMock);
+        await expect(listEmailRules(env, 'client', 1)).resolves.toMatchObject({ rules: [] });
         const result = await createEmailRule(
             env,
             'client',
@@ -180,7 +190,9 @@ it.each([
             criteria: { ...criteria, negatedQuery: 'filename:ics' },
             action: { addLabelIds: ['Label_News'], removeLabelIds: removedLabels },
         });
+        await expect(listEmailRules(env, 'client', 1)).resolves.toMatchObject({ rules: [{ id: 'rule-1' }] });
         expect(fetchMock.mock.calls.some(([url]) => url.includes('/messages'))).toBe(false);
+        expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
         await expect(
             createEmailRule(env, 'client', 1, 'x', { from: ['sender'] }, { addLabels: ['newsletters'] }, true)
         ).rejects.toThrow('preview_email_rule');

@@ -392,7 +392,8 @@ it('newsletter previews change only the exact sender/subject and never security 
 });
 
 it.each([
-    ['bodyless success', () => new Response(null, { status: 204 }), 'unexpected response'],
+    ['unexpected bodyless status', () => new Response(null, { status: 205 }), 'unexpected response'],
+    ['partial inventory', () => Response.json({ filter: [] }, { status: 206 }), 'unexpected response'],
     ['blank HTTP 200', () => new Response(''), 'unexpected response'],
     [
         'interrupted body',
