@@ -572,7 +572,7 @@ export async function listGmailFilters(accessToken: string): Promise<GmailFilter
     }
     if (!response.ok) throw new GmailFilterInventoryError((await gmailFilterHttpError(response)).message);
     // Gmail can return No Content for the empty filter collection.
-    if (response.status === 204) return [];
+    if (response.status === 204 && [null, '0'].includes(response.headers.get('Content-Length'))) return [];
     let problem = 'unexpected HTTP status';
     if (response.status === 200) {
         const body = await response.text().catch(() => {

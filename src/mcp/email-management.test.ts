@@ -165,6 +165,7 @@ it.each([
         const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
             if (url.endsWith('/labels'))
                 return Response.json({ labels: [{ id: 'Label_News', name: 'newsletters', type: 'user' }] });
+            expect(url).toBe('https://gmail.googleapis.com/gmail/v1/users/me/settings/filters');
             if (init?.method === 'POST') {
                 const definition = JSON.parse(String(init.body));
                 created = definition;
@@ -176,21 +177,23 @@ it.each([
         });
         vi.stubGlobal('fetch', fetchMock);
         await expect(listEmailRules(env, 'client', 1)).resolves.toMatchObject({ rules: [] });
-        const result = await createEmailRule(
+        const ruleArgs = [
             env,
             'client',
             1,
             'Example Newsletter',
             { ...conditions, negatedQuery: 'filename:ics' },
             actions,
-            false
-        );
+            false,
+        ] as const;
+        const result = await createEmailRule(...ruleArgs);
         expect(result).toMatchObject({ success: true, rule: { id: 'rule-1' } });
         expect(created).toEqual({
             criteria: { ...criteria, negatedQuery: 'filename:ics' },
             action: { addLabelIds: ['Label_News'], removeLabelIds: removedLabels },
         });
         await expect(listEmailRules(env, 'client', 1)).resolves.toMatchObject({ rules: [{ id: 'rule-1' }] });
+        await expect(createEmailRule(...ruleArgs)).resolves.toMatchObject({ rule: { id: 'rule-1' } });
         expect(fetchMock.mock.calls.some(([url]) => url.includes('/messages'))).toBe(false);
         expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
         await expect(
