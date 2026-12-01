@@ -564,7 +564,8 @@ export type GmailFilter = z.infer<typeof gmailFilterSchema>;
 export async function listGmailFilters(accessToken: string): Promise<GmailFilter[]> {
     let response: Response;
     try {
-        response = await gmailRequest(accessToken, GMAIL_FILTER_PATH, { redirect: 'error' });
+        // Workers with older compatibility dates support manual mode; non-success responses are rejected below.
+        response = await gmailRequest(accessToken, GMAIL_FILTER_PATH, { redirect: 'manual' });
     } catch {
         throw new GmailFilterInventoryError(
             'Could not reach Gmail for filter inventory. Check connectivity and retry list_email_rules.'

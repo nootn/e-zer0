@@ -403,9 +403,9 @@ it.each([
         'Gmail filter request failed (302)',
     ],
     [
-        'rejected redirect',
+        'network failure',
         () => {
-            throw new TypeError('redirect received');
+            throw new TypeError('outbound network unavailable');
         },
         'Could not reach Gmail',
     ],
